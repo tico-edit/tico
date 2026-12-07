@@ -22,3 +22,80 @@ jobs:
       # alongside LICENSE (the action's default is "README.md LICENSE").
       extra-files: "README.md LICENSE LICENSE-MPL-2.0"
 
+  # Fully static musl Linux tarballs, which run on any Linux regardless of
+  # glibc version (old, minimal, busybox/container systems). Kept out of the
+  # shared action, which would also try to build a musl .deb; this runs
+  # after it, so the release already exists, and uploads alongside its
+  # assets under the same naming scheme. Like every other package, each
+  # tarball carries all three binaries and the same extra files as above.
+  musl:
+    name: Build (${{ matrix.target }})
+    needs: release
+    if: ${{ !cancelled() && needs.release.outputs.changed == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+          # Ubuntu's musl-gcc only targets the host architecture, so the
+          # 32-bit build compiles its C (the tree-sitter grammars) with zig.
+          - target: i686-unknown-linux-musl
+            os: ubuntu-latest
+            zig: true
+    runs-on: ${{ matrix.os }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.release.outputs.version }}
+      TARGET: ${{ matrix.target }}
+      # Keep in sync with extra-files above (`with:` can't read `env`).
+      EXTRA_FILES: "README.md LICENSE LICENSE-MPL-2.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install musl-tools
+        if: ${{ !matrix.zig }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - name: Install zig
+        if: ${{ matrix.zig }}
+        uses: mlugg/setup-zig@v2
+
+      - name: Install cargo-zigbuild
+        if: ${{ matrix.zig }}
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+
+      - name: Build and verify static
+        run: |
+          if [ "${{ matrix.zig }}" = "true" ]; then
+            .github/scripts/build-musl.sh "$TARGET" cargo zigbuild
+          else
+            .github/scripts/build-musl.sh "$TARGET"
+          fi
+
+      - name: Package
+        run: |
+          name="tico-v${VERSION}-${TARGET}"
+          mkdir "$name"
+          for b in tico tcat ttee; do
+            cp "target/$TARGET/release/$b" "$name/"
+          done
+          for f in $EXTRA_FILES; do
+            cp "$f" "$name/"
+          done
+          tar -czf "${name}.tar.gz" "$name"
+          echo "ASSET=${name}.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Upload archive
+        run: gh release upload "v${VERSION}" "$ASSET" --repo "$GITHUB_REPOSITORY" --clobber
+
