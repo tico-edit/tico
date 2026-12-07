@@ -24,14 +24,52 @@ jobs:
 
   # Fully static musl Linux tarballs, which run on any Linux regardless of
   # glibc version (old, minimal, busybox/container systems). Kept out of the
-  # shared action, which would also try to build a musl .deb; this runs
-  # after it, so the release already exists, and uploads alongside its
-  # assets under the same naming scheme. Like every other package, each
+  # shared action, which would also try to build a musl .deb, and
+  # deliberately independent of it: these jobs don't `needs:` it, so an
+  # unrelated failed build there can't stop (or, through its outputs,
+  # silently skip) the musl tarballs. Like every other package, each
   # tarball carries all three binaries and the same extra files as above.
+  musl-version:
+    name: Check version bump (musl)
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      # Same rule as the shared action: release when [package].version
+      # differs from the previous commit's.
+      - id: check
+        run: |
+          get_version() {
+            awk '
+              /^\[package\]/ { p = 1; next }
+              /^\[/          { p = 0 }
+              p && /^version[[:space:]]*=/ {
+                sub(/^version[[:space:]]*=[[:space:]]*/, "")
+                sub(/[[:space:]]*#.*$/, "")
+                gsub(/^"|"$/, "")
+                print
+                exit
+              }'
+          }
+          new="$(get_version < Cargo.toml)"
+          old="$(git show HEAD~1:Cargo.toml 2>/dev/null | get_version || true)"
+          echo "New version: $new; old version: $old"
+          echo "version=$new" >> "$GITHUB_OUTPUT"
+          if [ -n "$new" ] && [ "$new" != "$old" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
   musl:
     name: Build (${{ matrix.target }})
-    needs: release
-    if: ${{ !cancelled() && needs.release.outputs.changed == 'true' }}
+    needs: musl-version
+    if: needs.musl-version.outputs.changed == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -48,40 +86,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       GH_TOKEN: ${{ github.token }}
-      VERSION: ${{ needs.release.outputs.version }}
+      VERSION: ${{ needs.musl-version.outputs.version }}
       TARGET: ${{ matrix.target }}
       # Keep in sync with extra-files above (`with:` can't read `env`).
       EXTRA_FILES: "README.md LICENSE LICENSE-MPL-2.0"
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/build-musl
         with:
-          targets: ${{ matrix.target }}
-
-      - name: Install musl-tools
-        if: ${{ !matrix.zig }}
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
-
-      - name: Install zig
-        if: ${{ matrix.zig }}
-        uses: mlugg/setup-zig@v2
-
-      - name: Install cargo-zigbuild
-        if: ${{ matrix.zig }}
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-zigbuild
-
-      - name: Build and verify static
-        run: |
-          if [ "${{ matrix.zig }}" = "true" ]; then
-            .github/scripts/build-musl.sh "$TARGET" cargo zigbuild
-          else
-            .github/scripts/build-musl.sh "$TARGET"
-          fi
+          target: ${{ matrix.target }}
+          zig: ${{ matrix.zig && 'true' || 'false' }}
 
       - name: Package
         run: |
@@ -96,6 +111,21 @@ jobs:
           tar -czf "${name}.tar.gz" "$name"
           echo "ASSET=${name}.tar.gz" >> "$GITHUB_ENV"
 
+      # The shared action creates the release in parallel with this build,
+      # normally well before it finishes; wait for it rather than depend on
+      # that workflow. Gives up after 30 minutes (e.g. if creating the
+      # release failed).
+      - name: Wait for release
+        run: |
+          for _ in $(seq 60); do
+            if gh release view "v${VERSION}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              exit 0
+            fi
+            echo "Release v${VERSION} not there yet; waiting"
+            sleep 30
+          done
+          echo "error: release v${VERSION} never appeared" >&2
+          exit 1
+
       - name: Upload archive
         run: gh release upload "v${VERSION}" "$ASSET" --repo "$GITHUB_REPOSITORY" --clobber
-

@@ -1,0 +1,57 @@
+name: Build static musl binaries
+description: >
+  Install the toolchain for a *-unknown-linux-musl target, build tico, tcat
+  and ttee for it, and verify each is a fully static executable of the
+  right architecture (see .github/scripts/build-musl.sh). Shared by CI and
+  the release workflow so both exercise exactly the same build.
+
+inputs:
+  target:
+    description: "Rust target triple, e.g. x86_64-unknown-linux-musl."
+    required: true
+  zig:
+    description: >
+      "true" to compile C with zig via cargo-zigbuild instead of the host's
+      musl-gcc. Needed for targets other than the runner's own
+      architecture: Ubuntu's musl-gcc only targets the host.
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: ${{ inputs.target }}
+
+    - name: Install musl-tools
+      if: inputs.zig != 'true'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y musl-tools
+
+    - name: Install zig
+      if: inputs.zig == 'true'
+      uses: mlugg/setup-zig@v2
+      with:
+        # The version the zig build was verified with; bump deliberately.
+        version: 0.17.0
+
+    - name: Install cargo-zigbuild
+      if: inputs.zig == 'true'
+      uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-zigbuild
+
+    - name: Build and verify static
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        ZIG: ${{ inputs.zig }}
+      run: |
+        if [ "$ZIG" = "true" ]; then
+          .github/scripts/build-musl.sh "$TARGET" cargo zigbuild
+        else
+          .github/scripts/build-musl.sh "$TARGET"
+        fi

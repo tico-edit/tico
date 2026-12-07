@@ -35,23 +35,28 @@ jobs:
       runs-on: windows-latest
       run-fmt: false
 
-  # Static musl build: the release ships *-unknown-linux-musl tarballs, so
-  # make sure the C grammars still compile with musl-gcc and the binaries
-  # still come out fully static. x86_64 only; the release's other musl
-  # targets use the same script.
+  # Static musl builds: the release ships *-unknown-linux-musl tarballs, so
+  # build every one of them here, through the same composite action the
+  # release uses, so a grammar or toolchain change that breaks one (or
+  # stops it coming out fully static) is caught before a version bump.
   musl:
-    runs-on: ubuntu-latest
+    name: musl (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+          - target: i686-unknown-linux-musl
+            os: ubuntu-latest
+            zig: true
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/build-musl
         with:
-          targets: x86_64-unknown-linux-musl
-
-      - name: Install musl-tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
-
-      - name: Build and verify static
-        run: .github/scripts/build-musl.sh x86_64-unknown-linux-musl
+          target: ${{ matrix.target }}
+          zig: ${{ matrix.zig && 'true' || 'false' }}
