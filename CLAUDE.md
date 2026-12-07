@@ -49,7 +49,7 @@ commit/push above.
 
 This repo builds three binaries: `tico`, `tcat`, `ttee`. Whenever a
 release-worthy package is produced, all three must be in it — not just
-`tico`. That currently means two separate places, both of which need
+`tico`. That currently means three separate places, all of which need
 updating together when a new binary is added:
 
 - `Cargo.toml`'s `[package.metadata.deb]` `assets` list (drives the `.deb`
@@ -58,19 +58,25 @@ updating together when a new binary is added:
   alongside the implicit primary `bin-name`), which drives the tar.gz/zip
   archives and the Windows NSIS installer via the reusable
   `uperl/action-rust-release-bin` workflow.
+- `.github/workflows/release.yml`'s separate `musl` job, which builds the
+  fully static `*-unknown-linux-musl` tarballs outside the shared action
+  (so it doesn't also try to make a musl `.deb`): its `Package` step's
+  binary list, and the binaries `.github/scripts/build-musl.sh` verifies
+  are static.
 
 `extra-bin-names` was added to that shared action specifically to support
 this (see its git history) — it doesn't need `--bin`-restricted builds or
 per-target special-casing, since `cargo build --release` already builds
 every binary in the crate in one pass. If you add a fourth binary, add it
-to both lists; don't let a new binary end up in `.deb` but missing from
+to all three; don't let a new binary end up in `.deb` but missing from
 the tarball/zip/installer, or vice versa.
 
-The same two-places rule applies to license files. Every package must
+The same rule applies to license files. Every package must
 carry both `LICENSE` (MIT, tico itself) and `LICENSE-MPL-2.0` (the
-vendored Helix themes): they're listed in the `.deb` `assets` and in the
+vendored Helix themes): they're listed in the `.deb` `assets`, in the
 workflow's `extra-files` input (which replaces the action's default of
-`README.md LICENSE`, so keep `README.md` and `LICENSE` in it too).
+`README.md LICENSE`, so keep `README.md` and `LICENSE` in it too), and in
+the `musl` job's `EXTRA_FILES`.
 
 ## Keep Mac (bare-CR) line-ending support
 
